@@ -32,6 +32,79 @@ const POPUP_LOGICAL_W: f64 = 460.0;
 const POPUP_LOGICAL_H: f64 = 380.0;
 const POPUP_MARGIN_LOGICAL: f64 = 10.0;
 const FOCUS_DISMISS_GRACE_MS: u64 = 250;
+const SINGLE_INSTANCE_MUTEX: &str = "Local\\Velingo_SingleInstance_Mutex";
+const ERROR_ALREADY_EXISTS: u32 = 183;
+const MB_OK_ICONINFORMATION: u32 = 0x0000_0040;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateMutexW(
+        lp_mutex_attributes: *const std::ffi::c_void,
+        b_initial_owner: i32,
+        lp_name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn GetLastError() -> u32;
+    fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn MessageBoxW(
+        h_wnd: *mut std::ffi::c_void,
+        lp_text: *const u16,
+        lp_caption: *const u16,
+        u_type: u32,
+    ) -> i32;
+}
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct SingleInstanceGuard {
+    handle: *mut std::ffi::c_void,
+}
+
+impl SingleInstanceGuard {
+    fn try_acquire(name: &str) -> Option<Self> {
+        let wide = to_wide_null(name);
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+        if handle.is_null() {
+            return None;
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe {
+                CloseHandle(handle);
+            }
+            return None;
+        }
+        Some(Self { handle })
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                CloseHandle(self.handle);
+            }
+            self.handle = std::ptr::null_mut();
+        }
+    }
+}
+
+fn show_already_running_dialog() {
+    let title = to_wide_null("Velingo");
+    let text = to_wide_null("Velingo đang chạy ở khay hệ thống.");
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK_ICONINFORMATION,
+        );
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1037,6 +1110,11 @@ fn spawn_capture(app: &AppHandle, action: CaptureAction, delay_ms: u64) {
 }
 
 fn main() {
+    let Some(_single_instance) = SingleInstanceGuard::try_acquire(SINGLE_INSTANCE_MUTEX) else {
+        show_already_running_dialog();
+        return;
+    };
+
     let app = tauri::Builder::default()
         .manage(AppState::default())
         .plugin(
@@ -1315,5 +1393,21 @@ mod tests {
             Shortcut::new(Some(Modifiers::SUPER), Code::Digit3)
         );
         assert!(parse_shortcut_str("Q").is_err());
+    }
+
+    #[test]
+    fn single_instance_guard_blocks_second_acquire_and_releases_on_drop() {
+        let test_mutex = format!("Local\\Velingo_SingleInstance_Test_{}", std::process::id());
+
+        let first = SingleInstanceGuard::try_acquire(&test_mutex);
+        assert!(first.is_some(), "first acquire should succeed");
+
+        let second = SingleInstanceGuard::try_acquire(&test_mutex);
+        assert!(second.is_none(), "second acquire while alive must fail");
+
+        drop(first);
+
+        let third = SingleInstanceGuard::try_acquire(&test_mutex);
+        assert!(third.is_some(), "acquire after drop should succeed again");
     }
 }
