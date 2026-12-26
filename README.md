@@ -14,7 +14,7 @@
 
 ### Cách 1: Tải bản phát hành sẵn (khuyên dùng)
 
-1. Vào mục **Releases** trên GitHub của repo và tải file `velingo-v1.0.1-win-x64.zip` (giải nén để lấy `velingo.exe`) hoặc tải trực tiếp `velingo.exe`.
+1. Vào mục **Releases** trên GitHub của repo và tải file `velingo-v1.0.2-win-x64.zip` (giải nén để lấy `velingo.exe`) hoặc tải trực tiếp `velingo.exe`.
 2. Chạy trực tiếp `velingo.exe` (ứng dụng ẩn gọn ở khay hệ thống / System Tray, tự giới hạn 1 tiến trình chạy nền duy nhất mỗi phiên Windows, yêu cầu Windows 10/11 có sẵn WebView2 Runtime).
 3. Nhấp biểu tượng **Velingo** ở khay hệ thống → **Cài đặt...** → dán **Gemini API Key** và/hoặc **Cloudflare Account ID + API Token** rồi bấm **Lưu cài đặt**.
 
@@ -25,12 +25,12 @@ Velingo là phần mềm mã nguồn mở cá nhân chưa mua chứng chỉ ký 
 - **Khi tải bằng trình duyệt (Edge/Chrome):** bấm vào biểu tượng dấu `…` cạnh file tải xuống → **Giữ lại (Keep)** → **Hiển thị thêm (Show more)** → **Vẫn giữ lại (Keep anyway)**.
 - **Khi mở `velingo.exe` lần đầu trên Windows:** bấm **More info (Thông tin thêm)** → **Run anyway (Vẫn chạy)**.
 
-Bạn có thể đối chiếu mã **SHA-256** (`Get-FileHash <tên-file> -Algorithm SHA256`) cho bản phát hành `v1.0.1`:
+Bạn có thể đối chiếu mã **SHA-256** (`Get-FileHash <tên-file> -Algorithm SHA256`) cho bản phát hành `v1.0.2`:
 
 | File | SHA-256 |
 | --- | --- |
-| `velingo.exe` | `cf907f759244f78bb9694c8c2a5062e0ad0b3dc626b3ffc29f116a87d6a716f2` |
-| `velingo-v1.0.1-win-x64.zip` | `4fc028aa0801020d7bf864bb1c70d76c03ba6b3d941fcf7d4bfe4372bc3509c1` |
+| `velingo.exe` | `47a0da35eafc5302cd7416222844910a68946625fb2d0ab86dee7a7a6ce99ad3` |
+| `velingo-v1.0.2-win-x64.zip` | `6d28c731f938bc0579b5950c0beed0ad137a2b78a7cd44aa102826798441a3a7` |
 
 ### Cách 2: Tự build từ mã nguồn
 

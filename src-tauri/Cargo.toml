@@ -1,6 +1,8 @@
 [package]
 name = "velingo"
-version = "0.1.0"
+version = "1.0.2"
+authors = ["Phạm Ngọc Trí"]
+description = "Velingo - Lightweight Windows screen capture OCR & AI translator"
 edition = "2021"
 
 [build-dependencies]
