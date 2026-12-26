@@ -1,0 +1,17 @@
+src-tauri/target/
+src-tauri/gen/
+*.exe
+*.msi
+*.pdb
+.env
+.env.*
+config.json
+**/config.json
+usage.json
+**/usage.json
+*.key
+*.pem
+*.log
+.DS_Store
+Thumbs.db
+.vscode/

@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Velingo — Cài đặt</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: #111318;
+      color: #f3f4f6;
+      font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+      font-size: 13.5px;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      padding: 16px 20px;
+      gap: 12px;
+      overflow-y: auto;
+    }
+    h1 {
+      font-size: 16px;
+      font-weight: 600;
+      color: #f9fafb;
+    }
+    form {
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+      flex: 1;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #d1d5db;
+    }
+    .hint {
+      font-size: 11.5px;
+      color: #9ca3af;
+      line-height: 1.4;
+    }
+    .input-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    input[type="text"],
+    input[type="password"],
+    input[type="number"],
+    select {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid #2f3644;
+      background: #181c24;
+      color: #f3f4f6;
+      font: inherit;
+      outline: none;
+    }
+    input:focus, select:focus {
+      border-color: #3b82f6;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    #status {
+      min-height: 20px;
+      font-size: 12.5px;
+      line-height: 1.4;
+      color: #9ca3af;
+    }
+    #status.ok { color: #86efac; }
+    #status.err { color: #fca5a5; }
+    .actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px solid #242934;
+    }
+    button {
+      padding: 7px 13px;
+      border-radius: 6px;
+      border: 1px solid #2f3644;
+      background: #1e232d;
+      color: #f3f4f6;
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #2a3140; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary {
+      background: #2563eb;
+      border-color: #3b82f6;
+      color: #fff;
+      font-weight: 500;
+    }
+    button.primary:hover:not(:disabled) { background: #1d4ed8; }
+    button.btn-sm {
+      padding: 4px 10px;
+      font-size: 12px;
+    }
+    .toggle-btn {
+      flex-shrink: 0;
+      min-width: 60px;
+    }
+    .section-box {
+      padding: 11px 12px;
+      border-radius: 7px;
+      border: 1px solid #262c38;
+      background: #151820;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .section-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #fdba74;
+    }
+    .section-title.blue { color: #93c5fd; }
+    .section-title.green { color: #86efac; }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 400;
+      color: #e5e7eb;
+      cursor: pointer;
+    }
+    .checkbox-row input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: #3b82f6;
+      cursor: pointer;
+    }
+    .section-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .hotkey-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .hotkey-row label {
+      font-weight: 400;
+      color: #d1d5db;
+    }
+    .hotkey-input {
+      width: 150px !important;
+      flex-shrink: 0;
+      text-align: center;
+      font-weight: 600;
+      font-size: 12.5px !important;
+      padding: 5px 8px !important;
+      cursor: pointer;
+    }
+    .hotkey-input.recording {
+      border-color: #38bdf8;
+      background: #132238;
+      color: #7dd3fc;
+    }
+    .limit-inline {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: #cbd5e1;
+      font-weight: 400;
+    }
+    .limit-inline input[type="number"] {
+      width: 78px;
+      padding: 4px 7px;
+      font-size: 12px;
+      text-align: right;
+    }
+    .usage-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+      color: #d1d5db;
+      font-variant-numeric: tabular-nums;
+    }
+    .usage-item {
+      padding: 6px 8px;
+      border-radius: 5px;
+      background: #1a1f29;
+      border: 1px solid #252b37;
+      line-height: 1.45;
+    }
+    .usage-item strong {
+      color: #f8fafc;
+      font-weight: 600;
+    }
+    .usage-accent {
+      color: #93c5fd;
+      font-weight: 600;
+    }
+    .usage-cooldown {
+      padding: 5px 8px;
+      border-radius: 5px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fcd34d;
+      font-size: 12px;
+    }
+    .usage-notes {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1>Cài đặt Velingo</h1>
+
+  <form id="settings-form">
+    <div class="field">
+      <label for="api-key">Gemini API Key</label>
+      <div class="input-row">
+        <input id="api-key" type="password" placeholder="Dán key AIza... hoặc AQ...." autocomplete="off" spellcheck="false">
+        <button id="btn-toggle-key" class="toggle-btn" type="button">Hiện</button>
+      </div>
+      <span id="key-hint" class="hint">Lưu tại %APPDATA%\Velingo\config.json</span>
+    </div>
+
+    <div class="grid-2">
+      <div class="field">
+        <label for="mode">Chế độ mặc định</label>
+        <select id="mode">
+          <option value="ocr_first">Tiết kiệm - OCR trước</option>
+          <option value="vision_direct">Chính xác - Vision trực tiếp</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="endpoint-mode">Endpoint API</label>
+        <select id="endpoint-mode">
+          <option value="auto">Tự động theo Key</option>
+          <option value="ai_studio">Google AI Studio</option>
+          <option value="vertex_express">Vertex AI Express</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="field">
+        <label for="primary-model">Primary model</label>
+        <input id="primary-model" type="text" placeholder="gemini-3.1-flash-lite" spellcheck="false">
+      </div>
+
+      <div class="field">
+        <label for="fallback-model">Fallback model</label>
+        <input id="fallback-model" type="text" placeholder="gemini-3.5-flash-lite" spellcheck="false">
+      </div>
+    </div>
+
+    <label class="checkbox-row">
+      <input id="confirm-before-capture" type="checkbox" checked>
+      <span>Xác nhận &amp; tinh chỉnh vùng chọn trước khi dịch (kéo lại góc/cạnh trước khi gửi)</span>
+    </label>
+
+    <div class="section-box">
+      <div class="section-title">Dự phòng Cloudflare Workers AI (Miễn phí 10.000 Neurons/ngày)</div>
+
+      <label class="checkbox-row">
+        <input id="cf-enabled" type="checkbox" checked>
+        <span>Tự động chuyển sang Cloudflare khi Gemini chạm hạn mức (429/503)</span>
+      </label>
+
+      <div class="field">
+        <label for="cf-account-id">Account ID</label>
+        <input id="cf-account-id" type="text" placeholder="Dán Cloudflare Account ID..." autocomplete="off" spellcheck="false">
+      </div>
+
+      <div class="field">
+        <label for="cf-api-token">API Token</label>
+        <div class="input-row">
+          <input id="cf-api-token" type="password" placeholder="Dán Cloudflare API Token (Workers AI)..." autocomplete="off" spellcheck="false">
+          <button id="btn-toggle-cf-token" class="toggle-btn" type="button">Hiện</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="cf-text-model">Model Text (OCR)</label>
+          <input id="cf-text-model" type="text" placeholder="@cf/google/gemma-4-26b-a4b-it" spellcheck="false">
+        </div>
+
+        <div class="field">
+          <label for="cf-vision-model">Model Vision (Ảnh)</label>
+          <input id="cf-vision-model" type="text" placeholder="@cf/google/gemma-4-26b-a4b-it" spellcheck="false">
+        </div>
+      </div>
+
+      <div class="section-actions">
+        <button id="btn-test-cf" type="button">Kiểm tra Cloudflare</button>
+        <span class="hint">Tự bỏ qua nếu để trống Account ID / Token</span>
+      </div>
+    </div>
+
+    <div class="section-box">
+      <div class="section-header">
+        <div class="section-title blue">Phím tắt toàn cục (nhấp vào ô rồi bấm tổ hợp phím)</div>
+        <button id="btn-reset-hotkeys" class="btn-sm" type="button">Mặc định</button>
+      </div>
+
+      <div class="hotkey-row">
+        <label for="hotkey-translate">Chụp dịch theo chế độ mặc định</label>
+        <input id="hotkey-translate" class="hotkey-input" type="text" value="Alt+Q" readonly>
+      </div>
+
+      <div class="hotkey-row">
+        <label for="hotkey-vision">Chụp thẳng bằng AI Vision</label>
+        <input id="hotkey-vision" class="hotkey-input" type="text" value="Alt+W" readonly>
+      </div>
+
+      <div class="hotkey-row">
+        <label for="hotkey-ocr-copy">Chụp lấy chữ OCR (Clipboard, 0 token)</label>
+        <input id="hotkey-ocr-copy" class="hotkey-input" type="text" value="Alt+C" readonly>
+      </div>
+    </div>
+
+    <div class="section-box">
+      <div class="section-header">
+        <div class="section-title green">Ước tính lượt gọi &amp; hạn mức</div>
+        <label class="limit-inline" for="gemini-daily-limit">
+          <span>Mốc ước tính RPD/model</span>
+          <input id="gemini-daily-limit" type="number" min="1" step="1" value="500">
+        </label>
+      </div>
+
+      <div class="usage-list">
+        <div id="usage-gemini-primary" class="usage-item">Đang tải thống kê Gemini Primary…</div>
+        <div id="usage-gemini-fallback" class="usage-item">Đang tải thống kê Gemini Fallback…</div>
+        <div id="usage-cooldown" class="usage-cooldown" hidden></div>
+        <div id="usage-cf" class="usage-item">Đang tải thống kê Cloudflare Workers AI…</div>
+        <div id="usage-ocr" class="usage-item">OCR Offline: 0 lượt đã chép (0 token)</div>
+      </div>
+
+      <div class="section-actions">
+        <div class="input-row">
+          <button id="btn-refresh-usage" class="btn-sm" type="button">Làm mới</button>
+          <button id="btn-reset-usage" class="btn-sm" type="button">Đặt lại bộ đếm</button>
+        </div>
+      </div>
+
+      <div class="usage-notes">
+        <span class="hint">Số liệu mang tính ước tính cục bộ; hạn mức RPD thực tế của Gemini Free Tier có thể thay đổi tùy từng tài khoản.</span>
+        <span class="hint">Gemini thường làm mới hạn mức khoảng 14:00–15:00 giờ VN (00:00 PT); Cloudflare làm mới lúc 07:00 sáng giờ VN (00:00 UTC).</span>
+      </div>
+    </div>
+
+    <div id="status" aria-live="polite"></div>
+
+    <div class="actions">
+      <button id="btn-test" type="button">Kiểm tra kết nối</button>
+      <div class="input-row">
+        <button id="btn-cancel" type="button">Đóng</button>
+        <button id="btn-save" class="primary" type="submit">Lưu cài đặt</button>
+      </div>
+    </div>
+  </form>
+
+  <script src="settings.js"></script>
+</body>
+</html>

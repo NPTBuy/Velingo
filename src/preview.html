@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Velingo</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: #111318;
+      color: #f3f4f6;
+      font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      overflow: hidden;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      border: 1px solid #2b313d;
+      border-radius: 8px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px 8px 12px;
+      background: #171a21;
+      border-bottom: 1px solid #262b36;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .header-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .badge {
+      flex-shrink: 0;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      background: #1e293b;
+      color: #93c5fd;
+      border: 1px solid #334155;
+    }
+    .badge.vision {
+      background: #2b2116;
+      color: #fcd34d;
+      border-color: #57411c;
+    }
+    .badge.cf {
+      background: #2e1d12;
+      color: #fdba74;
+      border-color: #6b3b19;
+    }
+    .badge.cache {
+      background: #14291f;
+      color: #86efac;
+      border-color: #214d37;
+    }
+    .model-name {
+      font-size: 12px;
+      color: #9ca3af;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .header-controls {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .icon-btn {
+      padding: 3px 8px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #9ca3af;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .icon-btn:hover {
+      background: #242934;
+      color: #f3f4f6;
+    }
+    .icon-btn.pinned {
+      background: #1e3a5f;
+      border-color: #3b82f6;
+      color: #dbeafe;
+    }
+    main {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px 14px;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    main::-webkit-scrollbar { width: 6px; }
+    main::-webkit-scrollbar-track { background: transparent; }
+    main::-webkit-scrollbar-thumb { background: #303746; border-radius: 3px; }
+    .state-msg {
+      color: #9ca3af;
+      font-size: 13.5px;
+      padding: 10px 2px;
+    }
+    .error-box {
+      padding: 10px 12px;
+      border-radius: 6px;
+      background: #2a1619;
+      border: 1px solid #6b252c;
+      color: #fecaca;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .sentence {
+      padding: 9px 0;
+      border-bottom: 1px solid #242934;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .sentence:first-child { padding-top: 2px; }
+    .sentence:last-child { border-bottom: none; padding-bottom: 2px; }
+    .tier {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .tier-tag {
+      flex-shrink: 0;
+      width: 24px;
+      font-size: 10px;
+      font-weight: 600;
+      color: #6b7280;
+      text-transform: uppercase;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .src-text {
+      color: #9ca3af;
+      font-size: 13px;
+    }
+    .en-text {
+      color: #93c5fd;
+      font-size: 13.5px;
+    }
+    .vi-text {
+      color: #f9fafb;
+      font-size: 14.5px;
+      font-weight: 500;
+    }
+    footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 8px 10px;
+      background: #171a21;
+      border-top: 1px solid #262b36;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .btn-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .action-btn {
+      padding: 5px 10px;
+      border-radius: 5px;
+      border: 1px solid #2f3644;
+      background: #1e232d;
+      color: #e5e7eb;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .action-btn:hover:not(:disabled) {
+      background: #2a3140;
+      border-color: #414b5e;
+    }
+    .action-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header data-tauri-drag-region>
+    <div class="header-meta" data-tauri-drag-region>
+      <span id="source-badge" class="badge">OCR</span>
+      <span id="cache-badge" class="badge cache" hidden>Cache</span>
+      <span id="model-name" class="model-name">Velingo</span>
+    </div>
+    <div class="header-controls">
+      <button id="btn-pin" class="icon-btn" type="button" title="Ghim cửa sổ">Ghim</button>
+      <button id="btn-close" class="icon-btn" type="button" title="Đóng (Esc)">✕</button>
+    </div>
+  </header>
+
+  <main id="content">
+    <div class="state-msg">Chờ chụp vùng cần dịch…</div>
+  </main>
+
+  <footer>
+    <div class="btn-group">
+      <button id="btn-copy-vi" class="action-btn" type="button" disabled>Copy VI</button>
+      <button id="btn-copy-src" class="action-btn" type="button" disabled>Copy gốc</button>
+    </div>
+    <button id="btn-vision" class="action-btn" type="button" disabled>Dịch lại bằng Ảnh</button>
+  </footer>
+
+  <script src="preview.js"></script>
+</body>
+</html>
