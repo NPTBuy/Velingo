@@ -14,9 +14,23 @@
 
 ### Cách 1: Tải bản phát hành sẵn (khuyên dùng)
 
-1. Vào mục **Releases** trên GitHub của repo và tải file `velingo.exe`.
+1. Vào mục **Releases** trên GitHub của repo và tải file `velingo-v1.0.0-win-x64.zip` (giải nén để lấy `velingo.exe`) hoặc tải trực tiếp `velingo.exe`.
 2. Chạy trực tiếp `velingo.exe` (ứng dụng ẩn gọn ở khay hệ thống / System Tray, yêu cầu Windows 10/11 có sẵn WebView2 Runtime).
 3. Nhấp biểu tượng **Velingo** ở khay hệ thống → **Cài đặt...** → dán **Gemini API Key** và/hoặc **Cloudflare Account ID + API Token** rồi bấm **Lưu cài đặt**.
+
+#### Lưu ý cảnh báo Windows SmartScreen
+
+Velingo là phần mềm mã nguồn mở cá nhân chưa mua chứng chỉ ký số thương mại (Code Signing Certificate), nên Microsoft Edge và Windows Defender SmartScreen có thể hiển thị cảnh báo ở lần tải hoặc mở đầu tiên:
+
+- **Khi tải bằng trình duyệt (Edge/Chrome):** bấm vào biểu tượng dấu `…` cạnh file tải xuống → **Giữ lại (Keep)** → **Hiển thị thêm (Show more)** → **Vẫn giữ lại (Keep anyway)**.
+- **Khi mở `velingo.exe` lần đầu trên Windows:** bấm **More info (Thông tin thêm)** → **Run anyway (Vẫn chạy)**.
+
+Bạn có thể đối chiếu mã **SHA-256** (`Get-FileHash <tên-file> -Algorithm SHA256`) cho bản phát hành `v1.0.0`:
+
+| File | SHA-256 |
+| --- | --- |
+| `velingo.exe` | `b365f5fa509221e8609ddcfc4e6a9b52d72bc08d2d4c719269258dfd0bf8e8d9` |
+| `velingo-v1.0.0-win-x64.zip` | `3b7e5030ea17658aae98db5e4a4aa47eb698f4fe4e3f6efb699612884e7e1279` |
 
 ### Cách 2: Tự build từ mã nguồn
 
