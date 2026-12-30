@@ -29,10 +29,22 @@ function clamp(value, min, max) {
 }
 
 function normalizeAction(action) {
-  if (action === "vision" || action === "ocr_copy" || action === "default") {
+  if (
+    action === "google" ||
+    action === "ai_text" ||
+    action === "vision" ||
+    action === "ocr_copy" ||
+    action === "default"
+  ) {
     return action;
   }
   return "default";
+}
+
+function actionFromConfigMode(mode) {
+  if (mode === "ocr_google") return "google";
+  if (mode === "vision_direct") return "vision";
+  return "ai_text";
 }
 
 function updateToolbarHighlight() {
@@ -66,7 +78,7 @@ function positionToolbar(r) {
   toolbar.hidden = false;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const tbW = toolbar.offsetWidth || 280;
+  const tbW = toolbar.offsetWidth || 380;
   const tbH = toolbar.offsetHeight || 36;
 
   const maxLeft = Math.max(EDGE_MARGIN_PX, vw - tbW - EDGE_MARGIN_PX);
@@ -174,17 +186,23 @@ async function submitCapture(action) {
   }
 }
 
-function hintForAction(action, cfg) {
-  if (action === "vision") {
+function hintForAction(rawAction, resolvedAction, cfg) {
+  if (rawAction === "vision") {
     const key = (cfg && cfg.hotkey_vision) || "Alt+W";
     return `AI Vision (${key}) · Kéo chọn vùng · Esc hoặc Chuột phải để hủy`;
   }
-  if (action === "ocr_copy") {
+  if (rawAction === "ocr_copy") {
     const key = (cfg && cfg.hotkey_ocr_copy) || "Alt+C";
     return `OCR Copy (${key}) · Kéo chọn vùng · Chép thẳng Clipboard (0 token)`;
   }
   const key = (cfg && cfg.hotkey_translate) || "Alt+Q";
-  return `Chụp dịch (${key}) · Kéo chuột chọn vùng · Esc hoặc Chuột phải để hủy`;
+  const modeLabel =
+    resolvedAction === "google"
+      ? "GG (0đ)"
+      : resolvedAction === "vision"
+        ? "AI Vision"
+        : "OCR + AI";
+  return `Chụp dịch · ${modeLabel} (${key}) · Kéo chuột chọn vùng · Esc hoặc Chuột phải để hủy`;
 }
 
 async function loadCapture(actionPayload) {
@@ -194,11 +212,12 @@ async function loadCapture(actionPayload) {
       typeof actionPayload === "string"
         ? Promise.resolve(actionPayload)
         : invoke("get_capture_action"),
-      invoke("get_config").catch(() => ({ confirm_before_capture: true })),
+      invoke("get_config").catch(() => ({ confirm_before_capture: true, mode: "ocr_first" })),
     ]);
 
     clearImage();
-    defaultAction = normalizeAction(action);
+    const rawAction = normalizeAction(action);
+    defaultAction = rawAction === "default" ? actionFromConfigMode(cfg && cfg.mode) : rawAction;
     confirmBeforeCapture = cfg.confirm_before_capture !== false;
     updateToolbarHighlight();
 
@@ -207,7 +226,7 @@ async function loadCapture(actionPayload) {
     bg.src = objectUrl;
     await bg.decode().catch(() => {});
 
-    hint.textContent = hintForAction(defaultAction, cfg);
+    hint.textContent = hintForAction(rawAction, defaultAction, cfg);
     isSubmitting = false;
     resetUi();
     await invoke("show_overlay");

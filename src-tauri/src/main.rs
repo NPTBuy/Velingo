@@ -112,8 +112,17 @@ enum CaptureAction {
     #[default]
     #[serde(alias = "ocr_first")]
     Default,
+    Google,
+    AiText,
     Vision,
     OcrCopy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EditRetranslateTarget {
+    Google,
+    AiText,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -139,13 +148,16 @@ enum TranslationState {
 #[serde(rename_all = "camelCase")]
 struct PopupPayload {
     state: TranslationState,
+    can_retranslate_ai: bool,
     can_retranslate_vision: bool,
+    editable_text: Option<String>,
     pinned: bool,
 }
 
 struct SessionImage {
     png_base64: String,
     img_hash: u64,
+    ocr_text: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -369,6 +381,9 @@ fn record_translation_usage(app: &AppHandle, cfg: &AppConfig, result: &Translati
                     result.token_usage.output_tokens,
                 );
             }
+            Provider::GoogleTranslate => {
+                guard.record_google_translate();
+            }
         }
         Some(guard.clone())
     } else {
@@ -398,22 +413,76 @@ fn record_ocr_offline_usage(app: &AppHandle) {
     }
 }
 
+fn resolve_capture_action(action: CaptureAction, mode: CaptureMode) -> CaptureAction {
+    if action != CaptureAction::Default {
+        return action;
+    }
+    match mode {
+        CaptureMode::OcrGoogle => CaptureAction::Google,
+        CaptureMode::OcrFirst => CaptureAction::AiText,
+        CaptureMode::VisionDirect => CaptureAction::Vision,
+    }
+}
+
 fn build_popup_payload(state: &AppState) -> PopupPayload {
     let translation_state = state
         .last_state
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-    let can_retranslate_vision = state
+    let (can_retranslate_ai, can_retranslate_vision, session_ocr_text) = state
         .session_image
         .lock()
-        .map(|g| g.is_some())
-        .unwrap_or(false);
+        .map(|g| match g.as_ref() {
+            Some(s) => {
+                let trimmed = s
+                    .ocr_text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string);
+                (
+                    s.ocr_text.as_deref().is_some_and(ocr::is_usable_ocr_text),
+                    true,
+                    trimmed,
+                )
+            }
+            None => (false, false, None),
+        })
+        .unwrap_or((false, false, None));
+    let editable_text = match &translation_state {
+        TranslationState::Idle | TranslationState::Loading { .. } => None,
+        _ => session_ocr_text.or_else(|| match &translation_state {
+            TranslationState::Ready { result } => result
+                .ocr_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    let joined = result
+                        .rows
+                        .iter()
+                        .map(|r| r.source.trim())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (!joined.is_empty()).then_some(joined)
+                }),
+            TranslationState::Copied { text } => {
+                let trimmed = text.trim();
+                (!trimmed.is_empty()).then_some(trimmed.to_string())
+            }
+            _ => None,
+        }),
+    };
     let pinned = state.popup_pinned.load(Ordering::SeqCst);
 
     PopupPayload {
         state: translation_state,
+        can_retranslate_ai,
         can_retranslate_vision,
+        editable_text,
         pinned,
     }
 }
@@ -448,6 +517,18 @@ fn clear_captured_screen(state: &AppState) {
         *guard = None;
     }
     state.capturing.store(false, Ordering::SeqCst);
+}
+
+fn store_session_ocr_text(app: &AppHandle, seq: u64, text: String) {
+    let state = app.state::<AppState>();
+    if state.translation_seq.load(Ordering::SeqCst) != seq {
+        return;
+    }
+    if let Ok(mut guard) = state.session_image.lock() {
+        if let Some(session) = guard.as_mut() {
+            session.ocr_text = Some(text);
+        }
+    };
 }
 
 fn clear_session_image(state: &AppState) {
@@ -642,7 +723,14 @@ async fn crop_region(
         margin,
     );
 
-    if action == CaptureAction::OcrCopy {
+    let effective_action = if action == CaptureAction::Default {
+        let mode = config::load_or_create_default().unwrap_or_default().mode;
+        resolve_capture_action(action, mode)
+    } else {
+        action
+    };
+
+    if effective_action == CaptureAction::OcrCopy {
         clear_session_image(&state);
     } else {
         let img_hash = cache::hash_image_bytes(&outcome.png_bytes);
@@ -650,12 +738,15 @@ async fn crop_region(
             *guard = Some(SessionImage {
                 png_base64: outcome.png_base64.clone(),
                 img_hash,
+                ocr_text: None,
             });
         }
     }
 
     if let Ok(mut guard) = state.last_state.lock() {
-        *guard = TranslationState::Loading { action };
+        *guard = TranslationState::Loading {
+            action: effective_action,
+        };
     }
 
     let window = get_or_create_preview(&app)?;
@@ -674,18 +765,18 @@ async fn crop_region(
     let app_handle = app.clone();
     let img_hash = cache::hash_image_bytes(&outcome.png_bytes);
     let png_base64 = outcome.png_base64;
-    let processed_img = outcome.image;
+    let ocr_image = outcome.ocr_image;
 
     let handle = tauri::async_runtime::spawn(async move {
-        let next_state = match action {
-            CaptureAction::OcrCopy => run_offline_ocr_copy(&app_handle, processed_img).await,
-            CaptureAction::Default => {
-                run_translation_pipeline(&app_handle, processed_img, png_base64, img_hash, false)
-                    .await
+        let next_state = match effective_action {
+            CaptureAction::OcrCopy => run_offline_ocr_copy(&app_handle, ocr_image).await,
+            CaptureAction::Google => run_google_pipeline(&app_handle, seq, ocr_image).await,
+            CaptureAction::AiText | CaptureAction::Default => {
+                run_ai_text_pipeline(&app_handle, seq, ocr_image, png_base64, img_hash).await
             }
             CaptureAction::Vision => {
-                run_translation_pipeline(&app_handle, processed_img, png_base64, img_hash, true)
-                    .await
+                drop(ocr_image);
+                run_vision_pipeline(&app_handle, png_base64, img_hash).await
             }
         };
         finish_translation(&app_handle, seq, next_state);
@@ -695,8 +786,8 @@ async fn crop_region(
     Ok(())
 }
 
-async fn run_offline_ocr_copy(app: &AppHandle, processed_img: image::RgbaImage) -> TranslationState {
-    match tokio::task::spawn_blocking(move || ocr::recognize_image(&processed_img)).await {
+async fn run_offline_ocr_copy(app: &AppHandle, ocr_image: image::RgbaImage) -> TranslationState {
+    match tokio::task::spawn_blocking(move || ocr::recognize_image(&ocr_image)).await {
         Ok(Ok(out)) => {
             let text = out.text.trim().to_string();
             if text.is_empty() {
@@ -719,65 +810,84 @@ async fn run_offline_ocr_copy(app: &AppHandle, processed_img: image::RgbaImage) 
     }
 }
 
-async fn run_translation_pipeline(
+async fn run_google_pipeline(
     app: &AppHandle,
-    processed_img: image::RgbaImage,
-    png_base64: String,
-    img_hash: u64,
-    force_vision: bool,
+    seq: u64,
+    ocr_image: image::RgbaImage,
 ) -> TranslationState {
+    let ocr_text = match tokio::task::spawn_blocking(move || ocr::recognize_image(&ocr_image))
+        .await
+    {
+        Ok(Ok(o)) => Some(o.text),
+        Ok(Err(e)) => {
+            eprintln!("Velingo OCR (0-token Google mode) error: {e}");
+            None
+        }
+        Err(e) => {
+            eprintln!("Velingo OCR task error: {e}");
+            None
+        }
+    };
+
+    let usable = ocr_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| ocr::is_usable_ocr_text(t));
+
+    // Strict 0-token guarantee: never silently call AI Vision when OCR fails in Google mode.
+    let Some(text) = usable else {
+        return TranslationState::Error {
+            message: "Windows OCR không nhận diện được chữ ở chế độ 0 token. Hãy bấm 'Dịch lại bằng Ảnh' bên dưới để dùng AI Vision.".to_string(),
+        };
+    };
+
+    let text = text.to_string();
+    store_session_ocr_text(app, seq, text.clone());
+    translate_google_cached(app, &text).await
+}
+
+async fn translate_google_cached(app: &AppHandle, text: &str) -> TranslationState {
+    let cache_key = cache::hash_ocr_google_text(text);
+    {
+        let state = app.state::<AppState>();
+        if let Some(hit) = state.cache.lock().ok().and_then(|mut c| c.get(cache_key)) {
+            return TranslationState::Ready { result: hit };
+        }
+    }
+
+    // Strict 0-token guarantee: never silently fall back to Gemini/Cloudflare on error.
+    match translator::translate_google(text).await {
+        Ok(result) => {
+            record_translation_usage(app, &AppConfig::default(), &result);
+            let state = app.state::<AppState>();
+            if let Ok(mut guard) = state.cache.lock() {
+                guard.put(cache_key, result.clone());
+            }
+            TranslationState::Ready { result }
+        }
+        Err(message) => {
+            eprintln!("Velingo Google Translate error: {message}");
+            TranslationState::Error { message }
+        }
+    }
+}
+
+async fn translate_ai_text_cached(app: &AppHandle, ocr_text: &str) -> TranslationState {
+    let cache_key = cache::hash_ocr_ai_text(ocr_text);
+    {
+        let state = app.state::<AppState>();
+        if let Some(hit) = state.cache.lock().ok().and_then(|mut c| c.get(cache_key)) {
+            return TranslationState::Ready { result: hit };
+        }
+    }
+
     let cfg = match config::load_or_create_default() {
         Ok(c) => c,
         Err(e) => return TranslationState::Error { message: e },
     };
 
-    let ocr_text = if !force_vision && cfg.mode == CaptureMode::OcrFirst {
-        match tokio::task::spawn_blocking(move || ocr::recognize_image(&processed_img)).await {
-            Ok(Ok(o)) => Some(o.text),
-            Ok(Err(e)) => {
-                eprintln!("Velingo OCR fallback to vision: {e}");
-                None
-            }
-            Err(e) => {
-                eprintln!("Velingo OCR task error: {e}");
-                None
-            }
-        }
-    } else {
-        drop(processed_img);
-        None
-    };
-
-    let usable_ocr = ocr_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| ocr::is_usable_ocr_text(t));
-
-    let (cache_key, use_vision) = match usable_ocr {
-        Some(text) if !force_vision && cfg.mode == CaptureMode::OcrFirst => {
-            (cache::hash_ocr_text(text), false)
-        }
-        _ => (img_hash, true),
-    };
-
-    {
-        let state = app.state::<AppState>();
-        let hit = state.cache.lock().ok().and_then(|mut c| c.get(cache_key));
-        if let Some(hit) = hit {
-            return TranslationState::Ready { result: hit };
-        }
-    }
-
     let state = app.state::<AppState>();
-    match translator::translate_capture(
-        &cfg,
-        &png_base64,
-        usable_ocr,
-        use_vision,
-        &state.gemini_cooldown_until,
-    )
-    .await
-    {
+    match translator::translate_ai_text(&cfg, ocr_text, &state.gemini_cooldown_until).await {
         Ok(result) => {
             record_translation_usage(app, &cfg, &result);
             if let Ok(mut guard) = state.cache.lock() {
@@ -786,7 +896,83 @@ async fn run_translation_pipeline(
             TranslationState::Ready { result }
         }
         Err(message) => {
-            eprintln!("Velingo translate error: {message}");
+            eprintln!("Velingo AI text translate error: {message}");
+            TranslationState::Error { message }
+        }
+    }
+}
+
+async fn run_ai_text_pipeline(
+    app: &AppHandle,
+    seq: u64,
+    ocr_image: image::RgbaImage,
+    png_base64: String,
+    img_hash: u64,
+) -> TranslationState {
+    let ocr_text = match tokio::task::spawn_blocking(move || ocr::recognize_image(&ocr_image))
+        .await
+    {
+        Ok(Ok(o)) => Some(o.text),
+        Ok(Err(e)) => {
+            eprintln!("Velingo OCR fallback to vision: {e}");
+            None
+        }
+        Err(e) => {
+            eprintln!("Velingo OCR task error: {e}");
+            None
+        }
+    };
+
+    let usable = ocr_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| ocr::is_usable_ocr_text(t));
+
+    if let Some(text) = usable {
+        let text = text.to_string();
+        store_session_ocr_text(app, seq, text.clone());
+        return translate_ai_text_cached(app, &text).await;
+    }
+
+    run_vision_pipeline(app, png_base64, img_hash).await
+}
+
+async fn run_vision_pipeline(
+    app: &AppHandle,
+    png_base64: String,
+    img_hash: u64,
+) -> TranslationState {
+    {
+        let state = app.state::<AppState>();
+        if let Some(hit) = state.cache.lock().ok().and_then(|mut c| c.get(img_hash)) {
+            return TranslationState::Ready { result: hit };
+        }
+    }
+
+    let cfg = match config::load_or_create_default() {
+        Ok(c) => c,
+        Err(e) => return TranslationState::Error { message: e },
+    };
+
+    let state = app.state::<AppState>();
+    match translator::translate_capture(
+        &cfg,
+        &png_base64,
+        None,
+        true,
+        &state.gemini_cooldown_until,
+    )
+    .await
+    {
+        Ok(result) => {
+            record_translation_usage(app, &cfg, &result);
+            if let Ok(mut guard) = state.cache.lock() {
+                guard.put(img_hash, result.clone());
+            }
+            TranslationState::Ready { result }
+        }
+        Err(message) => {
+            eprintln!("Velingo vision translate error: {message}");
             TranslationState::Error { message }
         }
     }
@@ -801,6 +987,83 @@ fn finish_translation(app: &AppHandle, seq: u64, next_state: TranslationState) {
         *guard = next_state;
     }
     emit_popup_payload(app);
+}
+
+#[tauri::command]
+async fn retranslate_edited_text(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+    target: EditRetranslateTarget,
+) -> Result<(), String> {
+    let trimmed = text.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Văn bản trống, hãy nhập nội dung cần dịch.".to_string());
+    }
+
+    if let Ok(mut guard) = state.session_image.lock() {
+        if let Some(session) = guard.as_mut() {
+            session.ocr_text = Some(trimmed.clone());
+        }
+    }
+
+    let action = match target {
+        EditRetranslateTarget::Google => CaptureAction::Google,
+        EditRetranslateTarget::AiText => CaptureAction::AiText,
+    };
+
+    let seq = abort_active_task(&state);
+    if let Ok(mut guard) = state.last_state.lock() {
+        *guard = TranslationState::Loading { action };
+    }
+    emit_popup_payload(&app);
+
+    let app_handle = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        let next_state = match target {
+            EditRetranslateTarget::Google => translate_google_cached(&app_handle, &trimmed).await,
+            EditRetranslateTarget::AiText => translate_ai_text_cached(&app_handle, &trimmed).await,
+        };
+        finish_translation(&app_handle, seq, next_state);
+    });
+    store_active_task(&state, handle);
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn retranslate_with_ai_text(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let ocr_text = state
+        .session_image
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|s| s.ocr_text.clone()))
+        .map(|t| t.trim().to_string())
+        .filter(|t| ocr::is_usable_ocr_text(t));
+
+    let Some(ocr_text) = ocr_text else {
+        return Err(
+            "Không có văn bản OCR hợp lệ trong phiên hiện tại; hãy bấm 'Dịch lại bằng Ảnh'."
+                .to_string(),
+        );
+    };
+
+    let seq = abort_active_task(&state);
+    if let Ok(mut guard) = state.last_state.lock() {
+        *guard = TranslationState::Loading {
+            action: CaptureAction::AiText,
+        };
+    }
+    emit_popup_payload(&app);
+
+    let app_handle = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        let next_state = translate_ai_text_cached(&app_handle, &ocr_text).await;
+        finish_translation(&app_handle, seq, next_state);
+    });
+    store_active_task(&state, handle);
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -825,45 +1088,7 @@ async fn retranslate_with_vision(app: AppHandle, state: State<'_, AppState>) -> 
 
     let app_handle = app.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        let next_state = {
-            let cached_hit = {
-                let s = app_handle.state::<AppState>();
-                s.cache.lock().ok().and_then(|mut c| c.get(img_hash))
-            };
-
-            if let Some(hit) = cached_hit {
-                TranslationState::Ready { result: hit }
-            } else {
-                match config::load_or_create_default() {
-                    Err(e) => TranslationState::Error { message: e },
-                    Ok(cfg) => {
-                        let s = app_handle.state::<AppState>();
-                        match translator::translate_capture(
-                            &cfg,
-                            &png_base64,
-                            None,
-                            true,
-                            &s.gemini_cooldown_until,
-                        )
-                        .await
-                        {
-                            Ok(result) => {
-                                record_translation_usage(&app_handle, &cfg, &result);
-                                if let Ok(mut c) = s.cache.lock() {
-                                    c.put(img_hash, result.clone());
-                                }
-                                TranslationState::Ready { result }
-                            }
-                            Err(message) => {
-                                eprintln!("Velingo vision retranslate error: {message}");
-                                TranslationState::Error { message }
-                            }
-                        }
-                    }
-                }
-            }
-        };
-
+        let next_state = run_vision_pipeline(&app_handle, png_base64, img_hash).await;
         finish_translation(&app_handle, seq, next_state);
     });
     store_active_task(&state, handle);
@@ -1307,6 +1532,8 @@ fn main() {
             show_overlay,
             cancel_capture,
             crop_region,
+            retranslate_edited_text,
+            retranslate_with_ai_text,
             retranslate_with_vision,
             get_popup_state,
             set_popup_pinned,
@@ -1369,12 +1596,143 @@ mod tests {
             CaptureAction::Default
         );
         assert_eq!(
+            serde_json::from_str::<CaptureAction>(r#""google""#).unwrap(),
+            CaptureAction::Google
+        );
+        assert_eq!(
+            serde_json::from_str::<CaptureAction>(r#""ai_text""#).unwrap(),
+            CaptureAction::AiText
+        );
+        assert_eq!(
             serde_json::from_str::<CaptureAction>(r#""vision""#).unwrap(),
             CaptureAction::Vision
         );
         assert_eq!(
             serde_json::from_str::<CaptureAction>(r#""ocr_copy""#).unwrap(),
             CaptureAction::OcrCopy
+        );
+
+        assert_eq!(
+            resolve_capture_action(CaptureAction::Default, CaptureMode::OcrGoogle),
+            CaptureAction::Google
+        );
+        assert_eq!(
+            resolve_capture_action(CaptureAction::Default, CaptureMode::OcrFirst),
+            CaptureAction::AiText
+        );
+        assert_eq!(
+            resolve_capture_action(CaptureAction::Default, CaptureMode::VisionDirect),
+            CaptureAction::Vision
+        );
+        assert_eq!(
+            resolve_capture_action(CaptureAction::Google, CaptureMode::VisionDirect),
+            CaptureAction::Google
+        );
+    }
+
+    #[test]
+    fn popup_payload_exposes_can_retranslate_ai_only_with_usable_ocr() {
+        let state = AppState::default();
+        let empty = build_popup_payload(&state);
+        assert!(!empty.can_retranslate_ai);
+        assert!(!empty.can_retranslate_vision);
+
+        *state.session_image.lock().unwrap() = Some(SessionImage {
+            png_base64: "AAAA".into(),
+            img_hash: 1,
+            ocr_text: Some("a".into()),
+        });
+        let unusable = build_popup_payload(&state);
+        assert!(!unusable.can_retranslate_ai);
+        assert!(unusable.can_retranslate_vision);
+
+        *state.session_image.lock().unwrap() = Some(SessionImage {
+            png_base64: "AAAA".into(),
+            img_hash: 1,
+            ocr_text: Some("Hello world".into()),
+        });
+        let usable = build_popup_payload(&state);
+        assert!(usable.can_retranslate_ai);
+        assert!(usable.can_retranslate_vision);
+    }
+
+    #[test]
+    fn deserializes_edit_retranslate_targets_and_resolves_editable_text_priority() {
+        assert_eq!(
+            serde_json::from_str::<EditRetranslateTarget>(r#""google""#).unwrap(),
+            EditRetranslateTarget::Google
+        );
+        assert_eq!(
+            serde_json::from_str::<EditRetranslateTarget>(r#""ai_text""#).unwrap(),
+            EditRetranslateTarget::AiText
+        );
+
+        let state = AppState::default();
+        // Idle -> None even if session_image has ocr_text.
+        *state.session_image.lock().unwrap() = Some(SessionImage {
+            png_base64: "AAAA".into(),
+            img_hash: 1,
+            ocr_text: Some("  Session OCR  ".into()),
+        });
+        assert_eq!(build_popup_payload(&state).editable_text, None);
+
+        // Loading -> None.
+        *state.last_state.lock().unwrap() = TranslationState::Loading {
+            action: CaptureAction::Google,
+        };
+        assert_eq!(build_popup_payload(&state).editable_text, None);
+
+        // Error -> prioritizes session_image.ocr_text.
+        *state.last_state.lock().unwrap() = TranslationState::Error {
+            message: "HTTP 429".into(),
+        };
+        assert_eq!(
+            build_popup_payload(&state).editable_text.as_deref(),
+            Some("Session OCR")
+        );
+
+        // Ready without session_image or ocr_text -> joins non-empty row sources with "\n".
+        *state.session_image.lock().unwrap() = None;
+        *state.last_state.lock().unwrap() = TranslationState::Ready {
+            result: TranslationResult {
+                language: "en".into(),
+                rows: vec![
+                    translator::TranslationRow {
+                        source: "Line one".into(),
+                        english: None,
+                        vietnamese: "Dòng một".into(),
+                    },
+                    translator::TranslationRow {
+                        source: "   ".into(),
+                        english: None,
+                        vietnamese: "".into(),
+                    },
+                    translator::TranslationRow {
+                        source: "Line two".into(),
+                        english: None,
+                        vietnamese: "Dòng hai".into(),
+                    },
+                ],
+                model_used: "gemini".into(),
+                provider: Provider::Gemini,
+                used_vision: true,
+                ocr_text: None,
+                cached: false,
+                token_usage: translator::TokenUsage::default(),
+            },
+        };
+        assert_eq!(
+            build_popup_payload(&state).editable_text.as_deref(),
+            Some("Line one\nLine two")
+        );
+
+        // Copied -> returns trimmed copied text.
+        *state.last_state.lock().unwrap() = TranslationState::Copied {
+            text: "  Copied OCR text  ".into(),
+        };
+        assert_eq!(
+            build_popup_payload(&state).editable_text.as_deref(),
+            Some("Copied OCR text")
         );
     }
 

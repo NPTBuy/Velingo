@@ -5,14 +5,24 @@ const sourceBadge = document.getElementById("source-badge");
 const cacheBadge = document.getElementById("cache-badge");
 const modelName = document.getElementById("model-name");
 const contentEl = document.getElementById("content");
+const btnEdit = document.getElementById("btn-edit");
+const editPanel = document.getElementById("edit-panel");
+const editTextarea = document.getElementById("edit-textarea");
+const btnEditGoogle = document.getElementById("btn-edit-google");
+const btnEditAi = document.getElementById("btn-edit-ai");
+const btnEditCancel = document.getElementById("btn-edit-cancel");
 const btnPin = document.getElementById("btn-pin");
 const btnClose = document.getElementById("btn-close");
 const btnCopyVi = document.getElementById("btn-copy-vi");
 const btnCopySrc = document.getElementById("btn-copy-src");
+const btnRetranslateAi = document.getElementById("btn-retranslate-ai");
 const btnVision = document.getElementById("btn-vision");
 
 let currentRows = [];
 let isPinned = false;
+let isEditing = false;
+let currentEditableText = "";
+let lastProvider = "";
 
 function flashButtonLabel(btn, tempText) {
   const original = btn.dataset.label || btn.textContent;
@@ -50,6 +60,45 @@ function updatePinUi(pinned) {
   isPinned = Boolean(pinned);
   btnPin.classList.toggle("pinned", isPinned);
   btnPin.textContent = isPinned ? "Đã ghim" : "Ghim";
+}
+
+function openEditMode() {
+  if (!currentEditableText) return;
+  isEditing = true;
+  editTextarea.value = currentEditableText;
+  editPanel.hidden = false;
+  contentEl.hidden = true;
+  btnEdit.classList.add("editing");
+  editTextarea.focus();
+  const end = editTextarea.value.length;
+  editTextarea.setSelectionRange(end, end);
+}
+
+function closeEditMode() {
+  isEditing = false;
+  editPanel.hidden = true;
+  contentEl.hidden = false;
+  btnEdit.classList.remove("editing");
+}
+
+async function submitEditedText(target) {
+  const text = editTextarea.value.trim();
+  if (!text) {
+    editTextarea.focus();
+    return;
+  }
+  try {
+    await invoke("retranslate_edited_text", { text, target });
+  } catch (err) {
+    closeEditMode();
+    renderPayload({
+      state: { status: "error", message: String(err) },
+      canRetranslateAi: !btnRetranslateAi.disabled,
+      canRetranslateVision: !btnVision.disabled,
+      editableText: text,
+      pinned: isPinned,
+    });
+  }
 }
 
 function renderInterlinear(result) {
@@ -119,12 +168,30 @@ function renderPayload(payload) {
 
   const st = payload.state;
   const isLoading = st.status === "loading";
+  currentEditableText = (payload.editableText || "").trim();
+  if (st.status === "ready") {
+    lastProvider = st.result?.provider || "";
+  }
+
+  const canEdit = Boolean(currentEditableText) && !isLoading;
+  btnEdit.hidden = !canEdit;
+  btnEdit.disabled = !canEdit;
+  if (isLoading || st.status === "ready" || st.status === "copied" || st.status === "idle") {
+    closeEditMode();
+  }
+
+  const isAlreadyAiText =
+    st.status === "ready" &&
+    Boolean(st.result) &&
+    st.result.provider !== "google_translate" &&
+    !st.result.usedVision;
+  btnRetranslateAi.disabled = isLoading || !payload.canRetranslateAi || isAlreadyAiText;
   btnVision.disabled = isLoading || !payload.canRetranslateVision;
 
   if (st.status === "idle") {
     currentRows = [];
     sourceBadge.textContent = "OCR";
-    sourceBadge.classList.remove("vision", "cf");
+    sourceBadge.classList.remove("vision", "cf", "google");
     cacheBadge.hidden = true;
     modelName.textContent = "Velingo";
     modelName.title = "";
@@ -140,24 +207,41 @@ function renderPayload(payload) {
 
   if (st.status === "loading") {
     currentRows = [];
+    const isGoogle = st.action === "google";
+    const isAiText = st.action === "ai_text";
     const isVision = st.action === "vision";
     const isOcrCopy = st.action === "ocr_copy";
-    sourceBadge.textContent = isVision ? "Vision" : "OCR";
-    sourceBadge.classList.remove("cf");
-    sourceBadge.classList.toggle("vision", isVision);
+    sourceBadge.classList.remove("vision", "cf", "google");
+    if (isGoogle) {
+      sourceBadge.textContent = "GG · OCR";
+      sourceBadge.classList.add("google");
+    } else if (isVision) {
+      sourceBadge.textContent = "Vision";
+      sourceBadge.classList.add("vision");
+    } else {
+      sourceBadge.textContent = "OCR";
+    }
     cacheBadge.hidden = true;
-    modelName.textContent = isOcrCopy ? "Offline · 0 token" : "Đang xử lý…";
+    modelName.textContent = isGoogle
+      ? "Google Translate · 0 token"
+      : isOcrCopy
+        ? "Offline · 0 token"
+        : "Đang xử lý…";
     modelName.title = "";
     btnCopyVi.disabled = true;
     btnCopySrc.disabled = true;
     contentEl.textContent = "";
     const msg = document.createElement("div");
     msg.className = "state-msg";
-    msg.textContent = isVision
-      ? "Đang đọc và dịch trực tiếp từ ảnh…"
-      : isOcrCopy
-        ? "Đang nhận diện chữ bằng Windows OCR…"
-        : "Đang nhận diện OCR cục bộ và dịch…";
+    msg.textContent = isGoogle
+      ? "Đang nhận diện OCR cục bộ và dịch qua Google Translate (0 token)…"
+      : isAiText
+        ? "Đang nhận diện OCR cục bộ và dịch bằng AI…"
+        : isVision
+          ? "Đang đọc và dịch trực tiếp từ ảnh…"
+          : isOcrCopy
+            ? "Đang nhận diện chữ bằng Windows OCR…"
+            : "Đang nhận diện OCR cục bộ và dịch…";
     contentEl.appendChild(msg);
     return;
   }
@@ -165,7 +249,7 @@ function renderPayload(payload) {
   if (st.status === "copied") {
     currentRows = [{ source: st.text, english: null, vietnamese: "" }];
     sourceBadge.textContent = "OCR";
-    sourceBadge.classList.remove("vision", "cf");
+    sourceBadge.classList.remove("vision", "cf", "google");
     cacheBadge.textContent = "Đã copy";
     cacheBadge.hidden = false;
     modelName.textContent = "Offline · 0 token";
@@ -189,7 +273,7 @@ function renderPayload(payload) {
 
   if (st.status === "error") {
     currentRows = [];
-    sourceBadge.classList.remove("cf");
+    sourceBadge.classList.remove("cf", "google");
     cacheBadge.hidden = true;
     modelName.textContent = "Lỗi";
     modelName.title = "";
@@ -205,16 +289,25 @@ function renderPayload(payload) {
 
   if (st.status === "ready") {
     const r = st.result;
+    const isGoogle = r.provider === "google_translate";
     const isCf = r.provider === "cloudflare";
-    sourceBadge.textContent = isCf
-      ? (r.usedVision ? "CF · Vision" : "CF · OCR")
-      : (r.usedVision ? "Vision" : "OCR");
-    sourceBadge.classList.toggle("cf", isCf);
-    sourceBadge.classList.toggle("vision", !isCf && Boolean(r.usedVision));
+    sourceBadge.classList.remove("vision", "cf", "google");
+    if (isGoogle) {
+      sourceBadge.textContent = "GG · OCR";
+      sourceBadge.classList.add("google");
+      modelName.textContent = "Google Translate · 0 token";
+      modelName.title = "Google Translate (0 token)";
+    } else {
+      sourceBadge.textContent = isCf
+        ? (r.usedVision ? "CF · Vision" : "CF · OCR")
+        : (r.usedVision ? "Vision" : "OCR");
+      sourceBadge.classList.toggle("cf", isCf);
+      sourceBadge.classList.toggle("vision", !isCf && Boolean(r.usedVision));
+      modelName.textContent = isCf ? shortModelName(r.modelUsed) : r.modelUsed;
+      modelName.title = r.modelUsed || "";
+    }
     cacheBadge.textContent = "Cache";
     cacheBadge.hidden = !r.cached;
-    modelName.textContent = isCf ? shortModelName(r.modelUsed) : r.modelUsed;
-    modelName.title = r.modelUsed || "";
     renderInterlinear(r);
 
     const hasVi = currentRows.some((x) => x.vietnamese);
@@ -224,9 +317,36 @@ function renderPayload(payload) {
   }
 }
 
+btnEdit.addEventListener("click", () => {
+  if (isEditing) {
+    closeEditMode();
+  } else {
+    openEditMode();
+  }
+});
+
+btnEditGoogle.addEventListener("click", () => {
+  submitEditedText("google");
+});
+
+btnEditAi.addEventListener("click", () => {
+  submitEditedText("ai_text");
+});
+
+btnEditCancel.addEventListener("click", () => {
+  closeEditMode();
+});
+
+editTextarea.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    submitEditedText(lastProvider === "google_translate" ? "google" : "ai_text");
+  }
+});
+
 btnPin.addEventListener("click", async () => {
   const next = await invoke("set_popup_pinned", { pinned: !isPinned });
-  renderPayload(next);
+  updatePinUi(next?.pinned);
 });
 
 btnClose.addEventListener("click", () => {
@@ -249,22 +369,45 @@ btnCopySrc.addEventListener("click", () => {
   copyText(text, btnCopySrc);
 });
 
+btnRetranslateAi.addEventListener("click", async () => {
+  try {
+    await invoke("retranslate_with_ai_text");
+  } catch (err) {
+    renderPayload({
+      state: { status: "error", message: String(err) },
+      canRetranslateAi: false,
+      canRetranslateVision: !btnVision.disabled,
+      editableText: currentEditableText || null,
+      pinned: isPinned,
+    });
+  }
+});
+
 btnVision.addEventListener("click", async () => {
   try {
     await invoke("retranslate_with_vision");
   } catch (err) {
     renderPayload({
       state: { status: "error", message: String(err) },
+      canRetranslateAi: false,
       canRetranslateVision: false,
+      editableText: currentEditableText || null,
       pinned: isPinned,
     });
   }
 });
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !isPinned) {
-    e.preventDefault();
-    invoke("close_popup");
+  if (e.key === "Escape") {
+    if (isEditing) {
+      e.preventDefault();
+      closeEditMode();
+      return;
+    }
+    if (!isPinned) {
+      e.preventDefault();
+      invoke("close_popup");
+    }
   }
 });
 

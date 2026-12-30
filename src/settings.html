@@ -264,8 +264,9 @@
       <div class="field">
         <label for="mode">Chế độ mặc định</label>
         <select id="mode">
-          <option value="ocr_first">Tiết kiệm - OCR trước</option>
-          <option value="vision_direct">Chính xác - Vision trực tiếp</option>
+          <option value="ocr_google">Siêu tiết kiệm - OCR + Google Translate (0 token)</option>
+          <option value="ocr_first">Cân bằng - OCR + AI Text (tiết kiệm ~60-80% token)</option>
+          <option value="vision_direct">Chuẩn xác - AI Vision trực tiếp</option>
         </select>
       </div>
 
@@ -371,6 +372,7 @@
         <div id="usage-gemini-fallback" class="usage-item">Đang tải thống kê Gemini Fallback…</div>
         <div id="usage-cooldown" class="usage-cooldown" hidden></div>
         <div id="usage-cf" class="usage-item">Đang tải thống kê Cloudflare Workers AI…</div>
+        <div id="usage-google" class="usage-item">Google Translate (OCR): 0 lượt đã dịch (0 token)</div>
         <div id="usage-ocr" class="usage-item">OCR Offline: 0 lượt đã chép (0 token)</div>
       </div>
 
@@ -399,7 +401,7 @@
 
     <footer class="author-footer">
       <span>Tên tác giả: Phạm Ngọc Trí</span>
-      <span>Velingo v1.0.2</span>
+      <span>Velingo v1.1.0</span>
     </footer>
   </form>
 

@@ -4,8 +4,12 @@ use crate::translator::TranslationResult;
 
 pub const CACHE_CAPACITY: usize = 30;
 
-pub fn hash_ocr_text(text: &str) -> u64 {
-    fnv1a_64(b"ocr:", text.trim().as_bytes())
+pub fn hash_ocr_google_text(text: &str) -> u64 {
+    fnv1a_64(b"ocr_gg:", text.trim().as_bytes())
+}
+
+pub fn hash_ocr_ai_text(text: &str) -> u64 {
+    fnv1a_64(b"ocr_ai:", text.trim().as_bytes())
 }
 
 pub fn hash_image_bytes(bytes: &[u8]) -> u64 {
@@ -107,8 +111,19 @@ mod tests {
 
     #[test]
     fn enforces_30_item_default_capacity_and_domain_hashes() {
-        assert_ne!(hash_ocr_text("hello"), hash_image_bytes(b"hello"));
-        assert_eq!(hash_ocr_text("  hello  "), hash_ocr_text("hello"));
+        assert_ne!(hash_ocr_ai_text("hello"), hash_image_bytes(b"hello"));
+        assert_eq!(hash_ocr_ai_text("  hello  "), hash_ocr_ai_text("hello"));
+        assert_eq!(
+            hash_ocr_google_text("  hello  "),
+            hash_ocr_google_text("hello")
+        );
+
+        let gg = hash_ocr_google_text("Hello");
+        let ai = hash_ocr_ai_text("Hello");
+        let img = hash_image_bytes(b"Hello");
+        assert_ne!(gg, ai);
+        assert_ne!(gg, img);
+        assert_ne!(ai, img);
 
         let mut cache = TranslationCache::default();
         for i in 0..35u64 {

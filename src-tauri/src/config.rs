@@ -17,6 +17,7 @@ pub const DEFAULT_GEMINI_DAILY_LIMIT: u32 = 500;
 pub enum CaptureMode {
     #[default]
     OcrFirst,
+    OcrGoogle,
     VisionDirect,
 }
 
@@ -512,5 +513,30 @@ mod tests {
         );
         assert!(validate_hotkey_set("Alt+Q", "alt+q", "Alt+C").is_err());
         assert!(validate_hotkey_set("Shift+Alt+Q", "Alt+Shift+q", "Alt+C").is_err());
+    }
+
+    #[test]
+    fn supports_ocr_google_mode_roundtrip_and_keeps_legacy_default() {
+        let parsed: AppConfig =
+            serde_json::from_str(r#"{"mode":"ocr_google"}"#).expect("should parse ocr_google");
+        assert_eq!(parsed.mode, CaptureMode::OcrGoogle);
+
+        let legacy: AppConfig =
+            serde_json::from_str(r#"{"api_key":"AIzaOld"}"#).expect("should parse legacy");
+        assert_eq!(legacy.mode, CaptureMode::OcrFirst);
+
+        let dir = std::env::temp_dir().join(format!(
+            "velingo_cfg_ocr_google_test_{}",
+            std::process::id()
+        ));
+        let path = dir.join("config.json");
+        let _ = fs::remove_dir_all(&dir);
+
+        let saved = save_at(&path, &parsed).expect("should save ocr_google config");
+        assert_eq!(saved.mode, CaptureMode::OcrGoogle);
+        let reloaded = load_or_create_at(&path).expect("should reload ocr_google config");
+        assert_eq!(reloaded.mode, CaptureMode::OcrGoogle);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

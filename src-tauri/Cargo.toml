@@ -1,6 +1,6 @@
 [package]
 name = "velingo"
-version = "1.0.2"
+version = "1.1.0"
 authors = ["Phạm Ngọc Trí"]
 description = "Velingo - Lightweight Windows screen capture OCR & AI translator"
 edition = "2021"

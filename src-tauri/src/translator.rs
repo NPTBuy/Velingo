@@ -11,6 +11,13 @@ use crate::config::{
 use crate::ocr;
 
 pub const GEMINI_COOLDOWN: Duration = Duration::from_secs(15 * 60);
+pub const GOOGLE_MAX_CHUNK_CHARS: usize = 4000;
+
+fn build_google_translate_url(sl: &str) -> String {
+    format!(
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl={sl}&tl=vi&dt=t&ie=UTF-8&oe=UTF-8"
+    )
+}
 
 pub const SYSTEM_PROMPT: &str = "Translate accurately to Vietnamese. Return ONLY compact JSON: {\"l\":\"en|ja|other\",\"r\":[...]}. Rules: 1) Split into logical sentences/lines. 2) If source is English, each item in r is [source, vietnamese]. If source is a short 1-3 word English term, give part of speech and concise contextual Vietnamese meanings. 3) If source is Japanese or any other non-English/non-Vietnamese language, each item in r is [source, english, vietnamese]. 4) If input is an image, read all visible text accurately first, then apply the rules above. No extra text.";
 
@@ -57,6 +64,8 @@ pub struct ParsedTranslation {
 pub enum Provider {
     Gemini,
     Cloudflare,
+    #[serde(rename = "google_translate")]
+    GoogleTranslate,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -255,6 +264,305 @@ pub fn parse_compact_json(raw: &str) -> Result<ParsedTranslation, String> {
     Ok(ParsedTranslation { language, rows })
 }
 
+pub fn form_urlencode_utf8(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(normalized.len());
+    for &b in normalized.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0F) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
+pub fn build_google_form_body(text: &str) -> String {
+    format!("q={}", form_urlencode_utf8(text))
+}
+
+pub fn prepare_text_for_google(text: &str) -> String {
+    if !is_all_caps_latin(text) {
+        return text.to_string();
+    }
+
+    let lower = text.to_lowercase();
+    let mut sentence = String::with_capacity(lower.len());
+    let mut cap_next = true;
+    for ch in lower.chars() {
+        if cap_next && ch.is_alphabetic() {
+            for uc in ch.to_uppercase() {
+                sentence.push(uc);
+            }
+            cap_next = false;
+        } else {
+            sentence.push(ch);
+            if matches!(ch, '.' | '!' | '?' | '\n') {
+                cap_next = true;
+            }
+        }
+    }
+
+    restore_english_pronoun_i(&sentence)
+}
+
+pub fn detect_google_source_lang(text: &str) -> &'static str {
+    if text.chars().any(|c| matches!(c as u32, 0x3040..=0x30FF)) {
+        return "ja";
+    }
+
+    if text
+        .chars()
+        .any(|c| is_cjk_char(c) || (c.is_alphabetic() && !c.is_ascii_alphabetic()))
+    {
+        return "auto";
+    }
+
+    const EN_FUNCTION_WORDS: &[&str] = &[
+        "the", "is", "are", "you", "your", "my", "this", "that", "not", "will", "would", "have",
+        "has", "with", "they", "their", "what", "whose", "should", "could", "i",
+    ];
+
+    for raw_token in text.split_whitespace() {
+        let normalized = raw_token.replace('’', "'").to_ascii_lowercase();
+        let clean = normalized.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'');
+        if clean.is_empty() {
+            continue;
+        }
+        if let Some((lhs, rhs)) = clean.rsplit_once('\'') {
+            if !lhs.is_empty()
+                && lhs.chars().all(|c| c.is_ascii_alphabetic())
+                && matches!(rhs, "t" | "ll" | "re" | "ve" | "m" | "d")
+            {
+                return "en";
+            }
+        }
+        if EN_FUNCTION_WORDS.contains(&clean) {
+            return "en";
+        }
+    }
+
+    "auto"
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xFF66..=0xFF9F
+    )
+}
+
+fn is_all_caps_latin(text: &str) -> bool {
+    if text.chars().any(is_cjk_char) {
+        return false;
+    }
+
+    let mut upper_count = 0usize;
+    for ch in text.chars() {
+        if ch.is_lowercase() {
+            return false;
+        }
+        if ch.is_uppercase() {
+            upper_count += 1;
+        }
+    }
+    if upper_count < 6 {
+        return false;
+    }
+
+    let alpha_words = text
+        .split_whitespace()
+        .filter(|w| w.chars().any(|c| c.is_alphabetic()))
+        .count();
+    alpha_words >= 2
+}
+
+fn restore_english_pronoun_i(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == 'i' {
+            let left_ok = i == 0
+                || (!chars[i - 1].is_alphanumeric() && !matches!(chars[i - 1], '\'' | '’'));
+            if left_ok {
+                let standalone_right = i + 1 == chars.len()
+                    || (!chars[i + 1].is_alphanumeric() && !matches!(chars[i + 1], '\'' | '’'));
+                let contraction_right = i + 2 < chars.len()
+                    && matches!(chars[i + 1], '\'' | '’')
+                    && {
+                        let tail: String = chars[i + 2..]
+                            .iter()
+                            .take_while(|c| c.is_alphanumeric())
+                            .collect();
+                        matches!(tail.as_str(), "m" | "ll" | "ve" | "d")
+                    };
+                if standalone_right || contraction_right {
+                    out.push('I');
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+    }
+
+    out
+}
+
+pub fn split_text_for_google(text: &str, max_chars: usize) -> Vec<String> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let limit = max_chars.max(1);
+    if trimmed.chars().count() <= limit {
+        return vec![trimmed.to_string()];
+    }
+
+    let mut chunks = Vec::new();
+    let mut rem = trimmed;
+    while !rem.is_empty() {
+        let Some((limit_byte, _)) = rem.char_indices().nth(limit) else {
+            chunks.push(rem.to_string());
+            break;
+        };
+
+        let window = &rem[..limit_byte];
+        let rest = &rem[limit_byte..];
+        let split_byte = find_newline_split(window, rest)
+            .or_else(|| find_sentence_split(window, rest))
+            .or_else(|| find_whitespace_split(window, rest))
+            .unwrap_or(limit_byte);
+
+        chunks.push(rem[..split_byte].to_string());
+        rem = &rem[split_byte..];
+    }
+
+    chunks
+}
+
+pub fn parse_google_translate_response(body: &str) -> Result<ParsedTranslation, String> {
+    if body.trim_start().starts_with('<') {
+        return Err(
+            "Google Translate trả về trang HTML hoặc yêu cầu xác minh (CAPTCHA). Hãy bấm 'Dịch lại bằng AI'."
+                .to_string(),
+        );
+    }
+
+    let val: Value = serde_json::from_str(body)
+        .map_err(|e| format!("Không thể đọc phản hồi JSON từ Google Translate: {e}"))?;
+
+    let segments = val
+        .get(0)
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            "Phản hồi Google Translate sai cấu trúc (thiếu danh sách câu dịch).".to_string()
+        })?;
+
+    let mut rows = Vec::new();
+    for item in segments {
+        let Some(seg) = item.as_array() else {
+            continue;
+        };
+        let vietnamese = seg
+            .first()
+            .and_then(Value::as_str)
+            .map(|s| s.replace('\r', "").trim().to_string())
+            .unwrap_or_default();
+        let source = seg
+            .get(1)
+            .and_then(Value::as_str)
+            .map(|s| s.replace('\r', "").trim().to_string())
+            .unwrap_or_default();
+        if vietnamese.is_empty() && source.is_empty() {
+            continue;
+        }
+        rows.push(TranslationRow {
+            source,
+            english: None,
+            vietnamese,
+        });
+    }
+
+    let language = val
+        .get(2)
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "other".to_string());
+
+    Ok(ParsedTranslation { language, rows })
+}
+
+pub async fn translate_google(text: &str) -> Result<TranslationResult, String> {
+    let client = shared_http_client()?;
+    let parsed = execute_google_translate(text, |url, form_body| {
+        post_google_form_http(client.clone(), url, form_body)
+    })
+    .await?;
+
+    Ok(TranslationResult {
+        language: parsed.language,
+        rows: parsed.rows,
+        model_used: "Google Translate".to_string(),
+        provider: Provider::GoogleTranslate,
+        used_vision: false,
+        ocr_text: Some(text.trim().to_string()),
+        cached: false,
+        token_usage: TokenUsage::default(),
+    })
+}
+
+pub async fn translate_ai_text(
+    config: &AppConfig,
+    ocr_text: &str,
+    gemini_cooldown_until: &Mutex<Option<Instant>>,
+) -> Result<TranslationResult, String> {
+    let trimmed = ocr_text.trim();
+    if trimmed.is_empty() {
+        return Err("Không có văn bản OCR để dịch bằng AI.".to_string());
+    }
+
+    let client = shared_http_client()?;
+    let mut cooldown_snapshot = gemini_cooldown_until.lock().ok().and_then(|g| *g);
+    let token = config.cf_api_token.trim().to_string();
+
+    let outcome = execute_with_failover(
+        config,
+        TranslateInput::Text(trimmed),
+        Instant::now(),
+        &mut cooldown_snapshot,
+        |url, body| post_gemini_http(client.clone(), url, body),
+        |url, body| post_cf_http(client.clone(), url, token.clone(), body),
+    )
+    .await;
+
+    if let Ok(mut guard) = gemini_cooldown_until.lock() {
+        *guard = cooldown_snapshot;
+    }
+
+    let outcome = outcome?;
+    Ok(TranslationResult {
+        language: outcome.parsed.language,
+        rows: outcome.parsed.rows,
+        model_used: outcome.model_used,
+        provider: outcome.provider,
+        used_vision: false,
+        ocr_text: Some(trimmed.to_string()),
+        cached: false,
+        token_usage: outcome.token_usage,
+    })
+}
+
 pub async fn translate_capture(
     config: &AppConfig,
     png_base64: &str,
@@ -373,6 +681,142 @@ async fn post_cf_http(
     let status = resp.status().as_u16();
     let text = resp.text().await.unwrap_or_default();
     Ok(HttpOutcome { status, body: text })
+}
+
+async fn post_google_form_http(
+    client: reqwest::Client,
+    url: String,
+    form_body: String,
+) -> Result<HttpOutcome, String> {
+    let resp = client
+        .post(&url)
+        .header(
+            "Content-Type",
+            "application/x-www-form-urlencoded; charset=UTF-8",
+        )
+        .header("Accept", "application/json")
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        .body(form_body)
+        .send()
+        .await
+        .map_err(|e| {
+            let reason = short_reason(&e.to_string());
+            format!("Không thể kết nối tới Google Translate (mất mạng hoặc quá thời gian chờ): {reason}")
+        })?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    Ok(HttpOutcome { status, body: text })
+}
+
+async fn execute_google_translate<F, Fut>(text: &str, mut send: F) -> Result<ParsedTranslation, String>
+where
+    F: FnMut(String, String) -> Fut,
+    Fut: Future<Output = Result<HttpOutcome, String>>,
+{
+    let prepared = prepare_text_for_google(text);
+    let chunks = split_text_for_google(&prepared, GOOGLE_MAX_CHUNK_CHARS);
+    if chunks.is_empty() {
+        return Err("Không có văn bản để dịch bằng Google Translate.".to_string());
+    }
+
+    let url = build_google_translate_url(detect_google_source_lang(&prepared));
+    let mut detected_lang: Option<String> = None;
+    let mut all_rows = Vec::new();
+
+    for chunk in chunks {
+        let form_body = build_google_form_body(&chunk);
+        let outcome = send(url.clone(), form_body).await?;
+
+        if outcome.status == 429 {
+            return Err(
+                "Google Translate đang tạm giới hạn tốc độ (HTTP 429). Hãy bấm 'Dịch lại bằng AI' hoặc thử lại sau ít phút."
+                    .to_string(),
+            );
+        }
+        if outcome.status == 403 {
+            return Err(
+                "Google Translate tạm từ chối yêu cầu hoặc yêu cầu xác minh (HTTP 403). Hãy bấm 'Dịch lại bằng AI' hoặc 'Dịch lại bằng Ảnh'."
+                    .to_string(),
+            );
+        }
+        if !(200..300).contains(&outcome.status) {
+            let trimmed = outcome.body.trim_start();
+            let lower = trimmed.to_ascii_lowercase();
+            let reason = if lower.starts_with("<html")
+                || lower.starts_with("<!doctype")
+                || trimmed.starts_with('<')
+            {
+                "máy chủ trả về trang HTML lỗi thay vì dữ liệu dịch".to_string()
+            } else {
+                extract_api_error_reason(&outcome.body)
+            };
+            return Err(format!(
+                "Google Translate lỗi HTTP {}: {reason}",
+                outcome.status
+            ));
+        }
+
+        let parsed = parse_google_translate_response(&outcome.body)?;
+        if detected_lang.is_none() && parsed.language != "other" {
+            detected_lang = Some(parsed.language);
+        }
+        all_rows.extend(parsed.rows);
+    }
+
+    if all_rows.is_empty() {
+        return Err(
+            "Google Translate không trả về nội dung dịch. Hãy bấm 'Dịch lại bằng AI'.".to_string(),
+        );
+    }
+
+    Ok(ParsedTranslation {
+        language: detected_lang.unwrap_or_else(|| "other".to_string()),
+        rows: all_rows,
+    })
+}
+
+fn find_newline_split(window: &str, rest: &str) -> Option<usize> {
+    if rest.starts_with('\n') && !window.trim().is_empty() {
+        return Some(window.len());
+    }
+    let pos = window.rfind('\n')?;
+    let end = pos + 1;
+    (!window[..end].trim().is_empty()).then_some(end)
+}
+
+fn find_sentence_split(window: &str, rest: &str) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    let mut consider = |end: usize| {
+        if end > 0 && !window[..end].trim().is_empty() && best.map_or(true, |b| end > b) {
+            best = Some(end);
+        }
+    };
+
+    for pat in [". ", "? ", "! "] {
+        if let Some(pos) = window.rfind(pat) {
+            consider(pos + pat.len());
+        }
+    }
+    if rest.starts_with(' ')
+        && (window.ends_with('.') || window.ends_with('?') || window.ends_with('!'))
+    {
+        consider(window.len());
+    }
+    for ch in ['。', '？', '！'] {
+        if let Some(pos) = window.rfind(ch) {
+            consider(pos + ch.len_utf8());
+        }
+    }
+    best
+}
+
+fn find_whitespace_split(window: &str, rest: &str) -> Option<usize> {
+    if rest.chars().next().is_some_and(char::is_whitespace) && !window.trim().is_empty() {
+        return Some(window.len());
+    }
+    let (pos, ch) = window.char_indices().rev().find(|(_, c)| c.is_whitespace())?;
+    let end = pos + ch.len_utf8();
+    (!window[..end].trim().is_empty()).then_some(end)
 }
 
 async fn send_gemini_request(
@@ -1322,5 +1766,297 @@ mod tests {
             extract_cf_text_and_usage(&cf_missing_usage).expect("cf null usage");
         assert!(cf_text2.contains("Chào"));
         assert_eq!(cf_usage2, TokenUsage::default());
+    }
+
+    #[test]
+    fn form_urlencodes_utf8_special_chars_vietnamese_japanese_and_emoji() {
+        // Unreserved ASCII stays intact; space becomes '+'.
+        assert_eq!(
+            form_urlencode_utf8("AZaz09-_.~ hello"),
+            "AZaz09-_.~+hello"
+        );
+        // Form-breaking characters and line endings (\r\n, \r, \n).
+        assert_eq!(
+            form_urlencode_utf8("+&=%#?/\r\nA\rB\nC"),
+            "%2B%26%3D%25%23%3F%2F%0AA%0AB%0AC"
+        );
+        // Vietnamese diacritics + mixed reserved chars.
+        assert_eq!(
+            form_urlencode_utf8("Tiếng Việt & 100% + đ/Đ = OK"),
+            "Ti%E1%BA%BFng+Vi%E1%BB%87t+%26+100%25+%2B+%C4%91%2F%C4%90+%3D+OK"
+        );
+        // Japanese UTF-8 bytes.
+        assert_eq!(
+            form_urlencode_utf8("日本語のテスト"),
+            "%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AE%E3%83%86%E3%82%B9%E3%83%88"
+        );
+        // 4-byte UTF-8 emoji.
+        assert_eq!(form_urlencode_utf8("🚀"), "%F0%9F%9A%80");
+        // Form body prefixes q=.
+        assert_eq!(
+            build_google_form_body("a + b = 100% 🚀"),
+            "q=a+%2B+b+%3D+100%25+%F0%9F%9A%80"
+        );
+    }
+
+    #[test]
+    fn splits_long_multilingual_text_safely_without_losing_chars_or_panicking() {
+        assert!(split_text_for_google("   \r\n  ", GOOGLE_MAX_CHUNK_CHARS).is_empty());
+
+        let short = split_text_for_google("  Hello\r\nWorld  ", GOOGLE_MAX_CHUNK_CHARS);
+        assert_eq!(short, vec!["Hello\nWorld"]);
+
+        // > 4000 chars with mixed Vietnamese + Japanese lines and sentences.
+        let mut lines = Vec::new();
+        for i in 0..80 {
+            lines.push(format!(
+                "Dòng {i}: Xin chào thế giới! これは日本語のテスト文です。Kiểm tra tách đoạn."
+            ));
+        }
+        let multi_line = lines.join("\n");
+        assert!(multi_line.chars().count() > GOOGLE_MAX_CHUNK_CHARS);
+        let chunks = split_text_for_google(&multi_line, GOOGLE_MAX_CHUNK_CHARS);
+        assert!(chunks.len() >= 2);
+        for chunk in &chunks {
+            assert!(chunk.chars().count() <= GOOGLE_MAX_CHUNK_CHARS);
+        }
+        // Newline priority: every chunk except the last ends on '\n' (or precedes '\n').
+        assert!(chunks[0].ends_with('\n'));
+        assert_eq!(chunks.concat(), multi_line);
+
+        // Single long line > 4000 chars with Japanese/English sentences (no newlines).
+        let long_sentences = "First sentence here. Đây là câu tiếng Việt dài hơn một chút! 日本語の文です。"
+            .repeat(70);
+        assert!(long_sentences.chars().count() > GOOGLE_MAX_CHUNK_CHARS);
+        let sent_chunks = split_text_for_google(&long_sentences, GOOGLE_MAX_CHUNK_CHARS);
+        assert!(sent_chunks.len() >= 2);
+        for chunk in &sent_chunks {
+            assert!(chunk.chars().count() <= GOOGLE_MAX_CHUNK_CHARS);
+        }
+        assert!(
+            sent_chunks[0].ends_with(". ")
+                || sent_chunks[0].ends_with("! ")
+                || sent_chunks[0].ends_with('。')
+        );
+        assert_eq!(sent_chunks.concat(), long_sentences);
+
+        // Single long clause without newlines or sentence punctuation -> splits cleanly at whitespace.
+        let space_only = "từ ".repeat(1500); // 4500 chars
+        let space_chunks = split_text_for_google(&space_only, GOOGLE_MAX_CHUNK_CHARS);
+        assert_eq!(space_chunks.len(), 2);
+        assert!(space_chunks[0].ends_with(' '));
+        assert_eq!(space_chunks.concat(), space_only.trim());
+
+        // Continuous multi-byte Vietnamese string with no spaces > 4000 chars -> exact char boundary split, 0 panic.
+        let solid_vi = "đồng".repeat(1200); // 4800 chars, all multi-byte
+        let solid_chunks = split_text_for_google(&solid_vi, GOOGLE_MAX_CHUNK_CHARS);
+        assert_eq!(solid_chunks.len(), 2);
+        assert_eq!(solid_chunks[0].chars().count(), GOOGLE_MAX_CHUNK_CHARS);
+        assert_eq!(solid_chunks[1].chars().count(), 800);
+        assert_eq!(solid_chunks.concat(), solid_vi);
+    }
+
+    #[test]
+    fn parses_google_translate_json_and_detects_html_captcha() {
+        let single = r#"[[["Xin chào thế giới","Hello world",null,null,10]],null,"en",null,null,null,1.0]"#;
+        let parsed = parse_google_translate_response(single).expect("single sentence");
+        assert_eq!(parsed.language, "en");
+        assert_eq!(
+            parsed.rows,
+            vec![TranslationRow {
+                source: "Hello world".into(),
+                english: None,
+                vietnamese: "Xin chào thế giới".into(),
+            }]
+        );
+
+        // Multiple sentences + null/empty entries + Japanese language code.
+        let multi = r#"[[["Chào buổi sáng\r\n","おはよう\r\n",null,null,10],null,[null,null],["  ","  "],["Tạm biệt","さようなら",null,null,10]],null,"JA"]"#;
+        let parsed_multi = parse_google_translate_response(multi).expect("multi sentence");
+        assert_eq!(parsed_multi.language, "ja");
+        assert_eq!(parsed_multi.rows.len(), 2);
+        assert_eq!(parsed_multi.rows[0].source, "おはよう");
+        assert_eq!(parsed_multi.rows[0].vietnamese, "Chào buổi sáng");
+        assert_eq!(parsed_multi.rows[1].source, "さようなら");
+        assert_eq!(parsed_multi.rows[1].vietnamese, "Tạm biệt");
+
+        // Missing language falls back to "other".
+        let no_lang = r#"[[["Một","One"]]]"#;
+        let parsed_no_lang = parse_google_translate_response(no_lang).expect("missing lang");
+        assert_eq!(parsed_no_lang.language, "other");
+        assert_eq!(parsed_no_lang.rows.len(), 1);
+
+        // HTML CAPTCHA / block page returns clear Vietnamese error.
+        let html_err = parse_google_translate_response("  <!DOCTYPE html><html><body>Captcha</body></html>")
+            .unwrap_err();
+        assert!(html_err.contains("Dịch lại bằng AI"));
+
+        // Invalid structure (missing top-level array at index 0).
+        assert!(parse_google_translate_response(r#"[null, null, "en"]"#).is_err());
+
+        // Provider serialization matches snake_case spec.
+        assert_eq!(
+            serde_json::to_string(&Provider::GoogleTranslate).unwrap(),
+            r#""google_translate""#
+        );
+    }
+
+    #[tokio::test]
+    async fn executes_google_translate_with_chunking_and_handles_http_429_403() {
+        // Long text > 4000 chars triggers >= 2 POST calls with valid q= form bodies and merges rows in order.
+        let long_text = (0..150)
+            .map(|i| format!("Line {i}: Hello & 100% + đ = OK."))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(long_text.chars().count() > GOOGLE_MAX_CHUNK_CHARS);
+
+        let seen_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let bodies_clone = Arc::clone(&seen_bodies);
+        let urls_clone = Arc::clone(&seen_urls);
+
+        let parsed = execute_google_translate(&long_text, move |url, body| {
+            let bodies_clone = Arc::clone(&bodies_clone);
+            let urls_clone = Arc::clone(&urls_clone);
+            async move {
+                urls_clone.lock().unwrap().push(url);
+                let idx = {
+                    let mut guard = bodies_clone.lock().unwrap();
+                    guard.push(body);
+                    guard.len()
+                };
+                let lang = if idx == 1 { "en" } else { "vi" };
+                let resp = json!([
+                    [[format!("Bản dịch phần {idx}"), format!("Source part {idx}")]],
+                    null,
+                    lang
+                ])
+                .to_string();
+                Ok(HttpOutcome {
+                    status: 200,
+                    body: resp,
+                })
+            }
+        })
+        .await
+        .expect("chunked google translate should succeed");
+
+        let bodies = seen_bodies.lock().unwrap();
+        let urls = seen_urls.lock().unwrap();
+        assert!(bodies.len() >= 2);
+        let auto_url = build_google_translate_url("auto");
+        assert!(urls.iter().all(|u| u == &auto_url));
+        for body in bodies.iter() {
+            assert!(body.starts_with("q="));
+            assert!(!body.contains('&'), "body must URL-encode '&'");
+            assert!(!body.contains(' '), "body must encode spaces as '+'");
+            assert!(body.contains("%26") && body.contains("%25") && body.contains("%C4%91"));
+        }
+        assert_eq!(parsed.language, "en");
+        assert_eq!(parsed.rows.len(), bodies.len());
+        assert_eq!(parsed.rows[0].vietnamese, "Bản dịch phần 1");
+        assert_eq!(parsed.rows[1].vietnamese, "Bản dịch phần 2");
+
+        // HTTP 429 error suggests 'Dịch lại bằng AI'.
+        let err_429 = execute_google_translate("Hello", |_, _| async {
+            Ok(HttpOutcome {
+                status: 429,
+                body: "Too Many Requests".into(),
+            })
+        })
+        .await
+        .unwrap_err();
+        assert!(err_429.contains("429"));
+        assert!(err_429.contains("Dịch lại bằng AI"));
+
+        // HTTP 403 error suggests 'Dịch lại bằng AI'.
+        let err_403 = execute_google_translate("Hello", |_, _| async {
+            Ok(HttpOutcome {
+                status: 403,
+                body: "<html>Forbidden</html>".into(),
+            })
+        })
+        .await
+        .unwrap_err();
+        assert!(err_403.contains("403"));
+        assert!(err_403.contains("Dịch lại bằng AI"));
+
+        // Other non-2xx HTML response stays concise without dumping raw HTML.
+        let err_502 = execute_google_translate("Hello", |_, _| async {
+            Ok(HttpOutcome {
+                status: 502,
+                body: "<!DOCTYPE html><html><body>Bad Gateway raw html</body></html>".into(),
+            })
+        })
+        .await
+        .unwrap_err();
+        assert!(err_502.contains("502"));
+        assert!(!err_502.contains("<body>"));
+
+        // Empty text returns Vietnamese error without making any HTTP call.
+        let err_empty = execute_google_translate("   \r\n ", |_, _| async {
+            panic!("should not call HTTP for empty text")
+        })
+        .await
+        .unwrap_err();
+        assert!(err_empty.contains("Google Translate"));
+    }
+
+    #[test]
+    fn prepares_all_caps_text_and_detects_google_source_lang() {
+        assert_eq!(
+            prepare_text_for_google("I DON'T MIND, I'LL GUIDE YOU. I'M READY! I'VE GOT IT. I’D GO."),
+            "I don't mind, I'll guide you. I'm ready! I've got it. I’d go."
+        );
+        assert_eq!(
+            prepare_text_for_google("FIRST, I SHOULD TRY TALKING..."),
+            "First, I should try talking..."
+        );
+        // Mixed-case text stays untouched (preserves acronyms like API/RAM).
+        assert_eq!(
+            prepare_text_for_google("Using API and RAM in Rust"),
+            "Using API and RAM in Rust"
+        );
+
+        assert_eq!(detect_google_source_lang("I don't mind, I'll guide you."), "en");
+        assert_eq!(detect_google_source_lang("今日は良い天気です"), "ja");
+        assert_eq!(detect_google_source_lang("Bonjour"), "auto");
+        assert_eq!(detect_google_source_lang("Xin chào"), "auto");
+        assert_eq!(detect_google_source_lang("OK"), "auto");
+    }
+
+    #[tokio::test]
+    async fn executes_google_translate_with_sl_en_and_sentence_case_for_all_caps() {
+        let captured_url = Arc::new(Mutex::new(String::new()));
+        let captured_body = Arc::new(Mutex::new(String::new()));
+        let url_clone = Arc::clone(&captured_url);
+        let body_clone = Arc::clone(&captured_body);
+
+        let parsed = execute_google_translate("I DON'T MIND, I'LL GUIDE YOU.", move |url, body| {
+            let url_clone = Arc::clone(&url_clone);
+            let body_clone = Arc::clone(&body_clone);
+            async move {
+                *url_clone.lock().unwrap() = url;
+                *body_clone.lock().unwrap() = body;
+                Ok(HttpOutcome {
+                    status: 200,
+                    body: json!([
+                        [["Tôi không phiền, tôi sẽ dẫn đường cho bạn.", "I don't mind, I'll guide you."]],
+                        null,
+                        "en"
+                    ])
+                    .to_string(),
+                })
+            }
+        })
+        .await
+        .expect("all caps english google translate should succeed");
+
+        assert!(captured_url.lock().unwrap().contains("sl=en"));
+        assert_eq!(
+            *captured_body.lock().unwrap(),
+            build_google_form_body("I don't mind, I'll guide you.")
+        );
+        assert_eq!(parsed.language, "en");
     }
 }

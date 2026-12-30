@@ -28,6 +28,7 @@ const usageGeminiPrimaryEl = document.getElementById("usage-gemini-primary");
 const usageGeminiFallbackEl = document.getElementById("usage-gemini-fallback");
 const usageCooldownEl = document.getElementById("usage-cooldown");
 const usageCfEl = document.getElementById("usage-cf");
+const usageGoogleEl = document.getElementById("usage-google");
 const usageOcrEl = document.getElementById("usage-ocr");
 const keyHint = document.getElementById("key-hint");
 const statusEl = document.getElementById("status");
@@ -232,6 +233,14 @@ function renderUsage(summary) {
   cfRem.className = "usage-accent";
   cfRem.textContent = `~${fmtInt(cf.remainingTextEstimate)} Text hoặc ~${fmtInt(cf.remainingVisionEstimate)} ảnh Vision`;
   usageCfEl.append(cfTitle, cfMid, cfRem);
+
+  usageGoogleEl.textContent = "";
+  const ggTitle = document.createElement("strong");
+  ggTitle.textContent = "Google Translate (OCR): ";
+  usageGoogleEl.append(
+    ggTitle,
+    document.createTextNode(`${fmtInt(summary.googleTranslateRequests)} lượt đã dịch (0 token)`),
+  );
 
   usageOcrEl.textContent = "";
   const ocrTitle = document.createElement("strong");

@@ -49,6 +49,8 @@ pub struct UsageStore {
     pub cloudflare: CloudflareUsage,
     #[serde(default)]
     pub ocr_offline_copies: u64,
+    #[serde(default)]
+    pub google_translate_requests: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -84,6 +86,7 @@ pub struct UsageSummary {
     pub gemini_fallback: GeminiModelSummary,
     pub cloudflare: CloudflareSummary,
     pub ocr_offline_copies: u64,
+    pub google_translate_requests: u64,
 }
 
 pub fn usage_path() -> Result<PathBuf, String> {
@@ -199,6 +202,10 @@ impl UsageStore {
         self.ocr_offline_copies = self.ocr_offline_copies.saturating_add(1);
     }
 
+    pub fn record_google_translate(&mut self) {
+        self.google_translate_requests = self.google_translate_requests.saturating_add(1);
+    }
+
     pub fn build_summary(&self, cfg: &AppConfig, cooldown_remaining_secs: u64) -> UsageSummary {
         let limit = cfg.gemini_daily_limit_estimate.max(1) as u64;
         let remaining_neurons = (CF_DAILY_NEURON_LIMIT - self.cloudflare.estimated_neurons).max(0.0);
@@ -247,6 +254,7 @@ impl UsageStore {
                 remaining_vision_estimate,
             },
             ocr_offline_copies: self.ocr_offline_copies,
+            google_translate_requests: self.google_translate_requests,
         }
     }
 }
@@ -325,6 +333,41 @@ mod tests {
         // Corrupted JSON -> recovers cleanly to default without panic.
         fs::write(&path, "{broken json!!!").unwrap();
         assert_eq!(load_or_default_at(&path), UsageStore::default());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracks_google_translate_requests_under_1kb_and_recovers_legacy_usage_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "velingo_usage_gg_test_{}",
+            std::process::id()
+        ));
+        let path = dir.join("usage.json");
+        let _ = fs::remove_dir_all(&dir);
+
+        let mut store = UsageStore::default();
+        store.record_google_translate();
+        store.record_google_translate();
+        assert_eq!(store.google_translate_requests, 2);
+
+        let summary = store.build_summary(&AppConfig::default(), 0);
+        assert_eq!(summary.google_translate_requests, 2);
+        let summary_json = serde_json::to_value(&summary).expect("summary should serialize");
+        assert_eq!(summary_json["googleTranslateRequests"], 2);
+
+        save_at(&path, &store).expect("should save usage with google_translate_requests");
+        let bytes = fs::read(&path).expect("usage.json should exist");
+        assert!(bytes.len() < 1024, "usage.json must stay under 1 KB");
+        assert_eq!(load_or_default_at(&path).google_translate_requests, 2);
+
+        // Legacy usage.json without google_translate_requests recovers to 0 while keeping old data.
+        let legacy_json = r#"{"gemini_primary":{"requests":5,"input_tokens":100,"output_tokens":50},"gemini_fallback":{"requests":0,"input_tokens":0,"output_tokens":0},"cloudflare":{"text_requests":1,"vision_requests":0,"input_tokens":10,"output_tokens":5,"estimated_neurons":3.64,"text_neurons":3.64,"vision_neurons":0.0},"ocr_offline_copies":3}"#;
+        fs::write(&path, legacy_json).unwrap();
+        let legacy = load_or_default_at(&path);
+        assert_eq!(legacy.gemini_primary.requests, 5);
+        assert_eq!(legacy.ocr_offline_copies, 3);
+        assert_eq!(legacy.google_translate_requests, 0);
 
         let _ = fs::remove_dir_all(&dir);
     }

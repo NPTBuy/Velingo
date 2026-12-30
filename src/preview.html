@@ -60,6 +60,11 @@
       color: #fdba74;
       border-color: #6b3b19;
     }
+    .badge.google {
+      background: #132a23;
+      color: #6ee7b7;
+      border-color: #215443;
+    }
     .badge.cache {
       background: #14291f;
       color: #86efac;
@@ -92,10 +97,50 @@
       background: #242934;
       color: #f3f4f6;
     }
-    .icon-btn.pinned {
+    .icon-btn.pinned,
+    .icon-btn.editing {
       background: #1e3a5f;
       border-color: #3b82f6;
       color: #dbeafe;
+    }
+    #edit-panel {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 14px;
+      overflow-y: auto;
+    }
+    #edit-textarea {
+      flex: 1;
+      min-height: 72px;
+      width: 100%;
+      resize: none;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid #334155;
+      background: #181c24;
+      color: #f3f4f6;
+      font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+      font-size: 13.5px;
+      line-height: 1.5;
+      outline: none;
+    }
+    #edit-textarea:focus {
+      border-color: #3b82f6;
+    }
+    .edit-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .edit-hint {
+      font-size: 11px;
+      color: #6b7280;
+      user-select: none;
+      -webkit-user-select: none;
     }
     main {
       flex: 1;
@@ -163,6 +208,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
       gap: 6px;
       padding: 8px 10px;
       background: #171a21;
@@ -173,21 +219,41 @@
     .btn-group {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
+      flex-wrap: wrap;
     }
     .action-btn {
-      padding: 5px 10px;
+      padding: 5px 8px;
       border-radius: 5px;
       border: 1px solid #2f3644;
       background: #1e232d;
       color: #e5e7eb;
       font: inherit;
       font-size: 12px;
+      white-space: nowrap;
       cursor: pointer;
     }
     .action-btn:hover:not(:disabled) {
       background: #2a3140;
       border-color: #414b5e;
+    }
+    .action-btn.google {
+      background: #132a23;
+      border-color: #215443;
+      color: #6ee7b7;
+    }
+    .action-btn.google:hover:not(:disabled) {
+      background: #19382e;
+      border-color: #2d705a;
+    }
+    .action-btn.ai {
+      background: #17253d;
+      border-color: #2b4c7e;
+      color: #93c5fd;
+    }
+    .action-btn.ai:hover:not(:disabled) {
+      background: #1e3252;
+      border-color: #3b69ad;
     }
     .action-btn:disabled {
       opacity: 0.4;
@@ -204,10 +270,21 @@
       <span id="model-name" class="model-name">Velingo</span>
     </div>
     <div class="header-controls">
+      <button id="btn-edit" class="icon-btn" type="button" title="Sửa văn bản OCR và dịch lại" hidden>Sửa</button>
       <button id="btn-pin" class="icon-btn" type="button" title="Ghim cửa sổ">Ghim</button>
       <button id="btn-close" class="icon-btn" type="button" title="Đóng (Esc)">✕</button>
     </div>
   </header>
+
+  <section id="edit-panel" hidden>
+    <textarea id="edit-textarea" spellcheck="false" placeholder="Chỉnh sửa văn bản cần dịch…"></textarea>
+    <div class="edit-actions">
+      <button id="btn-edit-google" class="action-btn google" type="button">Dịch GG (0đ)</button>
+      <button id="btn-edit-ai" class="action-btn ai" type="button">Dịch AI</button>
+      <button id="btn-edit-cancel" class="action-btn" type="button">Hủy</button>
+    </div>
+    <div class="edit-hint">Ctrl+Enter để dịch nhanh · Esc để thoát sửa</div>
+  </section>
 
   <main id="content">
     <div class="state-msg">Chờ chụp vùng cần dịch…</div>
@@ -218,7 +295,10 @@
       <button id="btn-copy-vi" class="action-btn" type="button" disabled>Copy VI</button>
       <button id="btn-copy-src" class="action-btn" type="button" disabled>Copy gốc</button>
     </div>
-    <button id="btn-vision" class="action-btn" type="button" disabled>Dịch lại bằng Ảnh</button>
+    <div class="btn-group">
+      <button id="btn-retranslate-ai" class="action-btn" type="button" disabled>Dịch lại bằng AI</button>
+      <button id="btn-vision" class="action-btn" type="button" disabled>Dịch lại bằng Ảnh</button>
+    </div>
   </footer>
 
   <script src="preview.js"></script>
